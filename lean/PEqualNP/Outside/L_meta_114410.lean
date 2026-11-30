@@ -456,12 +456,38 @@ theorem ops_swap (a b : W) : basicOps a b = basicOps b a := by
   rw [BitVec.and_comm a b, BitVec.or_comm a b]
   tauto
 
-def keepChoices (a b : W) (r : List W) : List (List W) := [r, a :: r, b :: r, a :: b :: r]
+def insW (w : W) : List W → List W
+  | [] => [w]
+  | x :: xs => cond (Nat.ble w.toNat x.toNat) (w :: x :: xs) (x :: insW w xs)
 
-theorem recover_kept {ws r : List W} {a b : W} {needed : Finset W}
+theorem insW_perm (w : W) (l : List W) : (insW w l).Perm (w :: l) := by
+  induction l with
+  | nil => exact .refl _
+  | cons x xs ih =>
+    cases h : Nat.ble w.toNat x.toNat
+    · rw [show insW w (x :: xs) = x :: insW w xs by simp [insW, h]]
+      exact (ih.cons x).trans (.swap _ _ _)
+    · rw [show insW w (x :: xs) = w :: x :: xs by simp [insW, h]]
+
+theorem cuts_insW (w : W) (l : List W) : cuts (insW w l) = sep w ||| cuts l := by
+  induction l with
+  | nil => rfl
+  | cons x xs ih =>
+    cases h : Nat.ble w.toNat x.toNat
+    · simp only [insW, h, Bool.cond_false, cuts, List.foldr_cons] at ih ⊢
+      rw [ih]
+      ac_rfl
+    · simp [insW, h, cuts]
+
+theorem length_insW (w : W) (l : List W) : (insW w l).length = l.length + 1 :=
+  (insW_perm w l).length_eq
+
+theorem cuts_cons (w : W) (l : List W) : cuts (w :: l) = sep w ||| cuts l := rfl
+
+theorem recover_cons {ws r : List W} {a b : W} {needed : Finset W}
     (hp : ws.Perm (a :: b :: r)) (hn : ws.Nodup)
     (hs : ws.toFinset = insert a (insert b needed)) :
-    ∃ kept ∈ keepChoices a b r, kept.Nodup ∧ kept.toFinset = needed := by
+    ∃ kept ∈ [r, a :: r, b :: r, a :: b :: r], kept.Nodup ∧ kept.toFinset = needed := by
   have habr := hp.nodup_iff.mp hn
   have hbase : ws.toFinset = insert a (insert b r.toFinset) := by
     ext v
@@ -474,15 +500,32 @@ theorem recover_kept {ws r : List W} {a b : W} {needed : Finset W}
     simp only [List.nodup_cons, List.mem_cons, not_or] at habr
     grind
   by_cases ha : a ∈ needed <;> by_cases hb : b ∈ needed
-  · refine ⟨a :: b :: r, by simp [keepChoices], habr, ?_⟩
+  · refine ⟨a :: b :: r, by simp, habr, ?_⟩
     ext v; simp [henne]; grind
-  · refine ⟨a :: r, by simp [keepChoices], ?_, ?_⟩
+  · refine ⟨a :: r, by simp, ?_, ?_⟩
     · simp_all [List.nodup_cons]
     · ext v; simp [henne]; grind
-  · refine ⟨b :: r, by simp [keepChoices], (List.nodup_cons.mp habr).2, ?_⟩
+  · refine ⟨b :: r, by simp, (List.nodup_cons.mp habr).2, ?_⟩
     ext v; simp [henne]; grind
-  · refine ⟨r, by simp [keepChoices], (List.nodup_cons.mp (List.nodup_cons.mp habr).2).2, ?_⟩
+  · refine ⟨r, by simp, (List.nodup_cons.mp (List.nodup_cons.mp habr).2).2, ?_⟩
     ext v; simp [henne]; grind
+
+def keepChoices (a b : W) (r : List W) : List (List W) := [r, insW a r, insW b r, insW a (insW b r)]
+
+theorem recover_kept {ws r : List W} {a b : W} {needed : Finset W}
+    (hp : ws.Perm (a :: b :: r)) (hn : ws.Nodup)
+    (hs : ws.toFinset = insert a (insert b needed)) :
+    ∃ kept ∈ keepChoices a b r, kept.Nodup ∧ kept.toFinset = needed := by
+  obtain ⟨kept, hk, hnd, hset⟩ := recover_cons hp hn hs
+  have move {l : List W} (hm : l ∈ keepChoices a b r) (hp : l.Perm kept) :
+      ∃ kept ∈ keepChoices a b r, kept.Nodup ∧ kept.toFinset = needed :=
+    ⟨l, hm, hp.nodup_iff.mpr hnd, by rw [List.toFinset_eq_of_perm _ _ hp, hset]⟩
+  simp only [List.mem_cons, List.not_mem_nil, or_false] at hk
+  rcases hk with rfl | rfl | rfl | rfl
+  · exact move (by simp [keepChoices]) (.refl _)
+  · exact move (by simp [keepChoices]) (insW_perm a _)
+  · exact move (by simp [keepChoices]) (insW_perm b _)
+  · exact move (by simp [keepChoices]) ((insW_perm a _).trans ((insW_perm b _).cons a))
 
 theorem singleton_list {goal : W} {ws : List W} (hn : ws.Nodup) (hs : ws.toFinset = {goal}) : ws = [goal] := by
   have hc := List.toFinset_card_of_nodup hn
@@ -498,10 +541,10 @@ def dispatch (extra : ℕ) (next : ℕ → List W → Bool) (a b : W) (r : List 
   let base := cuts r
   (ops a b).any fun w =>
     let v := sep w ||| base
-    ((v == -1) && next extra (w :: r)) ||
-    ((extra != 0) && (((v ||| sep a == -1) && next (extra - 1) (w :: a :: r)) ||
-                       ((v ||| sep b == -1) && next (extra - 1) (w :: b :: r)))) ||
-    ((extra ≥ 2) && (v ||| sep a ||| sep b == -1) && next (extra - 2) (w :: a :: b :: r))
+    ((v == -1) && next extra (insW w r)) ||
+    ((extra != 0) && (((v ||| sep a == -1) && next (extra - 1) (insW w (insW a r))) ||
+                       ((v ||| sep b == -1) && next (extra - 1) (insW w (insW b r))))) ||
+    ((extra ≥ 2) && (v ||| sep a ||| sep b == -1) && next (extra - 2) (insW w (insW a (insW b r))))
 
 def optimized : ℕ → ℕ → List W → Bool
   | 0, _, ws => (ws == [goal] || ws == [~~~goal])
@@ -512,14 +555,14 @@ theorem dispatch_complete {k extra : ℕ} {a b z : W} {r kept : List W}
     (next : ℕ → List W → Bool)
     (hz : z ∈ basicOps a b) (hk : kept ∈ keepChoices a b r)
     (he : extra + r.length = k) (hn : kept.length ≤ k)
-    (hc : cuts (z :: kept) = -1) (ht : next (k - kept.length) (z :: kept) = true) :
+    (hc : cuts (z :: kept) = -1) (ht : next (k - kept.length) (insW z kept) = true) :
     dispatch extra next a b r = true := by
   apply List.any_eq_true.mpr
   refine ⟨z, List.mem_toFinset.mp hz, ?_⟩
   simp [keepChoices] at hk
   rcases hk with rfl | rfl | rfl | rfl <;>
-    simp only [cuts, List.foldr_cons] at hc ⊢ <;>
-    (try simp only [List.length_cons] at *) <;>
+    simp only [cuts_cons, cuts_insW, length_insW] at hc ht hn <;>
+    simp only [cuts] at hc ⊢ <;>
     simp only [Bool.or_eq_true, Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq, bne_iff_ne]
   · left; left; exact ⟨hc, by convert ht using 2; omega⟩
   · left; right; exact ⟨by omega, .inl ⟨by convert hc using 1; ac_rfl, by convert ht using 2; omega⟩⟩
@@ -551,9 +594,10 @@ theorem optimized_complete {g : W} (hg : g = goal ∨ g = ~~~goal) (n : ℕ) (ws
         rw [List.toFinset_card_of_nodup hnd, List.length_cons] at hc
         have len := perm.length_eq
         simp only [List.length_cons] at len
+        have hz := insW_perm z kept
         apply dispatch_complete (k := k) (extra := extra) (optimized k) hop hk (by omega) (by omega) (cuts_full hg hl)
-        apply ih _ _ hnd _ hl
-        simp; omega
+        apply ih _ _ (hz.nodup_iff.mpr hnd) _ (by rw [List.toFinset_eq_of_perm _ _ hz]; exact hl)
+        simp only [hz.length_eq, List.length_cons]; omega
       simp only [optimized, Bool.or_eq_true, List.any_eq_true]
       right
       rcases hm with direct | swap
@@ -646,23 +690,125 @@ private def natCuts (ws : List Nat) : Nat := ws.foldr (fun w v => natSep w ||| v
 private def natOps (x y : Nat) : List Nat :=
   [x &&& y, x ||| y, x &&& (18446744073709551615 - y), y &&& (18446744073709551615 - x)]
 
+private def insN (w : Nat) : List Nat → List Nat
+  | [] => [w]
+  | x :: xs => cond (Nat.ble w x) (w :: x :: xs) (x :: insN w xs)
+
 private def natDispatch (extra : Nat) (next : Nat → List Nat → Bool) (a b : Nat) (r : List Nat) : Bool :=
   let base := natCuts r
   (natOps a b).any fun w =>
     let v := natSep w ||| base
-    ((v == 4294967295) && next extra (w :: r)) ||
-    ((extra != 0) && (((v ||| natSep a == 4294967295) && next (extra - 1) (w :: a :: r)) ||
-                       ((v ||| natSep b == 4294967295) && next (extra - 1) (w :: b :: r)))) ||
-    ((extra ≥ 2) && (v ||| natSep a ||| natSep b == 4294967295) && next (extra - 2) (w :: a :: b :: r))
+    ((v == 4294967295) && next extra (insN w r)) ||
+    ((extra != 0) && (((v ||| natSep a == 4294967295) && next (extra - 1) (insN w (insN a r))) ||
+                       ((v ||| natSep b == 4294967295) && next (extra - 1) (insN w (insN b r))))) ||
+    ((extra ≥ 2) && (v ||| natSep a ||| natSep b == 4294967295) &&
+      next (extra - 2) (insN w (insN a (insN b r))))
 
 private def natOptimized : Nat → Nat → List Nat → Bool
   | 0, _, ws => (ws == [18446744069414584320] || ws == [4294967295])
   | k + 1, extra, ws => (ws == [18446744069414584320] || ws == [4294967295]) ||
     (pairs ws).any (fun (a, b, r) => natDispatch extra (natOptimized k) a b r)
 
+private def force (n : Nat) (f : Nat → Bool) : Bool :=
+  Nat.rec (motive := fun _ => Bool) (f 0) (fun m _ => f m) (Nat.succ n)
+
+private def fastCuts (ws : List Nat) : Nat :=
+  List.rec (motive := fun _ => Nat) 0 (fun w _ ih => natSep w ||| ih) ws
+
+private def fastIns (o : Nat) (l : List Nat) : (List Nat → Bool) → Bool :=
+  List.rec (motive := fun _ => (List Nat → Bool) → Bool) (fun h => h [o])
+    (fun x t ih h => Bool.rec (motive := fun _ => Bool) (ih fun r => h (x :: r)) (h (o :: x :: t))
+      (Nat.ble o x)) l
+
+private def fastSingles (l : List Nat) : (Nat → List Nat → Bool) → Bool :=
+  List.rec (motive := fun _ => (Nat → List Nat → Bool) → Bool) (fun _ => false)
+    (fun b rest ih k => k b rest || ih fun c cs => k c (b :: cs)) l
+
+private def fastPairs (l : List Nat) : (Nat → Nat → List Nat → Bool) → Bool :=
+  List.rec (motive := fun _ => (Nat → Nat → List Nat → Bool) → Bool) (fun _ => false)
+    (fun a rest ih k => fastSingles rest (k a) || ih fun b c cs => k b c (a :: cs)) l
+
+private def fastStep (extra : Nat) (next : Nat → List Nat → Bool) (a b base : Nat) (r : List Nat)
+    (w : Nat) : Bool :=
+  force (natSep w ||| base) fun v =>
+    ((v == 4294967295) && fastIns w r (next extra)) ||
+    ((extra != 0) &&
+      (((v ||| natSep a == 4294967295) && fastIns a r fun l => fastIns w l (next (extra - 1))) ||
+       ((v ||| natSep b == 4294967295) && fastIns b r fun l => fastIns w l (next (extra - 1))))) ||
+    ((extra ≥ 2) && (v ||| natSep a ||| natSep b == 4294967295) &&
+      fastIns b r fun l => fastIns a l fun l => fastIns w l (next (extra - 2)))
+
+private def fastDispatch (extra : Nat) (next : Nat → List Nat → Bool) (a b : Nat) (r : List Nat) :
+    Bool :=
+  force (fastCuts r) fun base =>
+    let step := fastStep extra next a b base r
+    force (a &&& b) step || force (a ||| b) step ||
+      force (a &&& (18446744073709551615 - b)) step || force (b &&& (18446744073709551615 - a)) step
+
+private def fastGoal (ws : List Nat) : Bool :=
+  List.rec (motive := fun _ => Bool) false
+    (fun w t _ => List.rec (motive := fun _ => Bool)
+      (w == 18446744069414584320 || w == 4294967295) (fun _ _ _ => false) t) ws
+
+private def fastOptimized (n : Nat) : Nat → List Nat → Bool :=
+  Nat.rec (motive := fun _ => Nat → List Nat → Bool) (fun _ ws => fastGoal ws)
+    (fun _ ih extra ws => fastGoal ws || fastPairs ws fun a b r => fastDispatch extra ih a b r) n
+
 def replay (n : Nat) (roots : List Nat) : Bool :=
   roots.sublists.any fun ws =>
-    decide (ws.length ≤ n + 1) && (natCuts ws == 4294967295) && natOptimized n (n + 1 - ws.length) ws
+    decide (ws.length ≤ n + 1) && (natCuts ws == 4294967295) &&
+      fastOptimized n (n + 1 - ws.length) ws
+
+private theorem force_eq (n : Nat) (f : Nat → Bool) : force n f = f n := rfl
+
+private theorem fastCuts_eq (ws : List Nat) : fastCuts ws = natCuts ws := by
+  induction ws with
+  | nil => rfl
+  | cons w ws ih => exact congrArg (natSep w ||| ·) ih
+
+private theorem fastIns_eq (o : Nat) (l : List Nat) (h : List Nat → Bool) :
+    fastIns o l h = h (insN o l) := by
+  induction l generalizing h with
+  | nil => rfl
+  | cons x t ih =>
+    change Bool.rec (motive := fun _ => Bool) (fastIns o t fun r => h (x :: r)) (h (o :: x :: t))
+      (Nat.ble o x) = _
+    cases hb : Nat.ble o x <;> simp [ih, insN, hb]
+
+private theorem fastSingles_eq (l : List Nat) (k : Nat → List Nat → Bool) :
+    fastSingles l k = (singles l).any fun p => k p.1 p.2 := by
+  induction l generalizing k with
+  | nil => rfl
+  | cons b rest ih =>
+    change (k b rest || fastSingles rest fun c cs => k c (b :: cs)) = _
+    simp [singles, ih, Function.comp_def]
+
+private theorem fastPairs_eq (l : List Nat) (k : Nat → Nat → List Nat → Bool) :
+    fastPairs l k = (pairs l).any fun p => k p.1 p.2.1 p.2.2 := by
+  induction l generalizing k with
+  | nil => rfl
+  | cons a rest ih =>
+    change (fastSingles rest (k a) || fastPairs rest fun b c cs => k b c (a :: cs)) = _
+    simp [pairs, ih, fastSingles_eq, Function.comp_def]
+
+private theorem fastDispatch_eq (extra : Nat) (next : Nat → List Nat → Bool) (a b : Nat)
+    (r : List Nat) :
+    fastDispatch extra next a b r = natDispatch extra next a b r := by
+  simp only [fastDispatch, natDispatch, natOps, fastStep, force_eq, fastIns_eq, fastCuts_eq,
+    List.any_cons, List.any_nil, Bool.or_false, Bool.or_assoc]
+
+private theorem fastGoal_eq (ws : List Nat) :
+    fastGoal ws = (ws == [18446744069414584320] || ws == [4294967295]) := by
+  rcases ws with _ | ⟨w, _ | ⟨x, t⟩⟩ <;> simp [fastGoal]
+
+private theorem fastOptimized_eq (n extra : Nat) (ws : List Nat) :
+    fastOptimized n extra ws = natOptimized n extra ws := by
+  induction n generalizing extra ws with
+  | zero => exact fastGoal_eq ws
+  | succ n ih =>
+    change (fastGoal ws || fastPairs ws fun a b r => fastDispatch extra (fastOptimized n) a b r) = _
+    simp only [natOptimized, fastGoal_eq, fastPairs_eq, fastDispatch_eq]
+    rw [show fastOptimized n = natOptimized n from funext fun e => funext fun l => ih e l]
 
 private theorem natSep_eq (w : W) : natSep w.toNat = (sep w).toNat := by
   simp only [natSep, sep, BitVec.toNat_setWidth, BitVec.toNat_xor, BitVec.toNat_ushiftRight]
@@ -703,6 +849,12 @@ private theorem pairs_map {α β : Type} (f : α → β) (ws : List α) :
     simp only [List.map_cons, pairs, singles_map, ih, List.map_append, List.map_map]
     rfl
 
+private theorem insN_map (w : W) (l : List W) :
+    insN w.toNat (l.map BitVec.toNat) = (insW w l).map BitVec.toNat := by
+  induction l with
+  | nil => rfl
+  | cons x xs ih => cases h : Nat.ble w.toNat x.toNat <;> simp [insN, insW, h, ih]
+
 private theorem natDispatch_eq (extra : ℕ) (a b : W) (r : List W)
     (natNext : Nat → List Nat → Bool) (wordNext : Nat → List W → Bool)
     (next_eq : ∀ e ws, natNext e (ws.map BitVec.toNat) = wordNext e ws) :
@@ -712,11 +864,11 @@ private theorem natDispatch_eq (extra : ℕ) (a b : W) (r : List W)
   congr 1
   funext w
   have hmask : 4294967295 = (-1 : BitVec 32).toNat := rfl
-  have h0 := next_eq extra (w :: r)
-  have ha := next_eq (extra - 1) (w :: a :: r)
-  have hb := next_eq (extra - 1) (w :: b :: r)
-  have hab := next_eq (extra - 2) (w :: a :: b :: r)
-  simp only [List.map_cons] at h0 ha hb hab
+  have h0 := next_eq extra (insW w r)
+  have ha := next_eq (extra - 1) (insW w (insW a r))
+  have hb := next_eq (extra - 1) (insW w (insW b r))
+  have hab := next_eq (extra - 2) (insW w (insW a (insW b r)))
+  simp only [← insN_map] at h0 ha hb hab
   simp only [Function.comp_apply, natSep_eq, natCuts_eq, ← BitVec.toNat_or, hmask, beqNat, h0, ha, hb, hab]
 
 private theorem natOptimized_eq (fuel extra : ℕ) (ws : List W) :
@@ -738,7 +890,8 @@ theorem replay_eq (n : ℕ) (ws : List W) : replay n (ws.map BitVec.toNat) = sea
   simp only [replay, search, List.sublists_map, List.any_map]
   congr 1
   funext ws
-  simp only [Function.comp_apply, List.length_map, natCuts_eq, hmask, beqNat, natOptimized_eq]
+  simp only [Function.comp_apply, List.length_map, natCuts_eq, hmask, beqNat, fastOptimized_eq,
+    natOptimized_eq]
 
 def columnBit (w : W) (i : Fin 64) : Bool := w[i.val]
 
@@ -861,7 +1014,7 @@ theorem lower {n : ℕ} {f : F} (columns roots : List W)
 
 end CoreSearch
 
-def leafRoots : List Nat := [13186383574031823288, 14798212008092174918, 8928033177803753087, 5612292754081110151, 9170084314251177409]
+def leafRoots : List Nat := [5612292754081110151, 8928033177803753087, 9170084314251177409, 13186383574031823288, 14798212008092174918]
 set_option maxRecDepth 64000 in
 set_option maxHeartbeats 0 in
 theorem leafReplay : CoreSearch.replay 7 leafRoots = false := by decide +kernel
